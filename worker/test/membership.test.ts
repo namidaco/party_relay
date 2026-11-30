@@ -57,7 +57,15 @@ function supabase(id: string, body: unknown, status = 200): string {
   return id;
 }
 
-function identity(userId: string, cents: number | null, status = 'active_patron', campaign = '11979434'): unknown {
+type Pledge = { cadence?: unknown; tiers?: Record<string, number> };
+
+function identity(
+  userId: string,
+  cents: number | null,
+  status = 'active_patron',
+  campaign = '11979434',
+  { cadence = 1, tiers = {} }: Pledge = {},
+): unknown {
   const included: unknown[] = [
     { type: 'campaign', id: campaign, attributes: {} },
     {
@@ -71,9 +79,14 @@ function identity(userId: string, cents: number | null, status = 'active_patron'
     included.push({
       type: 'member',
       id: 'me',
-      attributes: { currently_entitled_amount_cents: cents, patron_status: status, last_charge_status: 'Paid' },
-      relationships: { campaign: { data: { id: campaign, type: 'campaign' } } },
+      attributes: { currently_entitled_amount_cents: cents, pledge_cadence: cadence, patron_status: status, last_charge_status: 'Paid' },
+      relationships: {
+        campaign: { data: { id: campaign, type: 'campaign' } },
+        currently_entitled_tiers: { data: Object.keys(tiers).map((id) => ({ id, type: 'tier' })) },
+      },
     });
+    included.push({ type: 'tier', id: 'foreign', attributes: { amount_cents: 999900 } });
+    for (const [id, amount] of Object.entries(tiers)) included.push({ type: 'tier', id, attributes: { amount_cents: amount } });
   }
   return { data: { type: 'user', id: userId, attributes: { full_name: 'tester' } }, included };
 }
@@ -109,6 +122,26 @@ describe('membership: patreon', () => {
       const tok = patreon(token(), identity(`u${cents}`, cents));
       const res = await post(body({ kind: 'patreon', token: tok }), ON);
       expect([res.status, res.body.tier, res.body.max]).toEqual([200, tier, max]);
+    }
+  });
+
+  it('maps the tier price, or the amount per month without a tier', async () => {
+    const cases: [number, Pledge, string][] = [
+      [3600, { cadence: 12, tiers: { a: 400 } }, 'cutie'],
+      [6300, { cadence: '12', tiers: { a: 700 } }, 'pookie'],
+      [18000, { cadence: 12, tiers: { a: 2000 } }, 'patootie'],
+      [60000, { tiers: { a: 400 } }, 'cutie'],
+      [700, { tiers: { free: 0, a: 400, b: 700 } }, 'pookie'],
+      [400, { tiers: { free: 0 } }, 'cutie'],
+      [3600, { cadence: 12 }, 'cutie'],
+      [8400, { cadence: '12' }, 'pookie'],
+      [500, { cadence: null }, 'cutie'],
+      [999900, {}, 'patootie'],
+    ];
+    for (const [i, [cents, pledge, tier]] of cases.entries()) {
+      const tok = patreon(token(), identity(`p${i}`, cents, 'active_patron', '11979434', pledge));
+      const res = await post(body({ kind: 'patreon', token: tok }), ON);
+      expect([res.status, res.body.tier]).toEqual([200, tier]);
     }
   });
 

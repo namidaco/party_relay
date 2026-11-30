@@ -3,7 +3,8 @@ import { sha256hex } from './util';
 
 const PATREON_URL =
   'https://www.patreon.com/api/oauth2/v2/identity?include=memberships.currently_entitled_tiers,memberships.campaign' +
-  '&fields[user]=full_name&fields[member]=currently_entitled_amount_cents,patron_status,last_charge_status';
+  '&fields[user]=full_name&fields[member]=currently_entitled_amount_cents,pledge_cadence,patron_status,last_charge_status' +
+  '&fields[tier]=amount_cents';
 const PATREON_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 const PATREON_OWNER_ID = '123565629';
@@ -22,11 +23,38 @@ export type AuthResult = Identity | { error: AuthError };
 
 export function tierFromUsd(usd: number | null): Tier | null {
   if (usd == null || !Number.isFinite(usd)) return null;
-  if (usd === 9999) return 'owner';
   if (usd <= 0) return null;
   if (usd <= 5) return 'cutie';
   if (usd <= 10) return 'pookie';
   return 'patootie';
+}
+
+/** Tier price first, the pledge amount covers a whole billing period and can be in any currency. */
+function monthlyUsd(member: Rec, included: unknown[]): number | null {
+  const tierCents = entitledTierCents(member, included);
+  if (tierCents > 0) return Math.floor(tierCents / 100);
+  const attrs = (member.attributes ?? {}) as Rec;
+  const cents = Number(attrs.currently_entitled_amount_cents);
+  if (!Number.isFinite(cents)) return null;
+  const cadence = Number(attrs.pledge_cadence);
+  const months = cadence > 1 ? cadence : 1;
+  return Math.floor(cents / months / 100);
+}
+
+function entitledTierCents(member: Rec, included: unknown[]): number {
+  const rel = (member.relationships as Rec | undefined)?.currently_entitled_tiers as Rec | undefined;
+  const tiers = rel?.data;
+  if (!Array.isArray(tiers)) return 0;
+  let highest = 0;
+  for (const raw of included) {
+    const item = raw as Rec;
+    if (item == null || item.type !== 'tier') continue;
+    const isEntitled = tiers.some((e: Rec) => e.id === item.id);
+    if (!isEntitled) continue;
+    const cents = Number((item.attributes as Rec | undefined)?.amount_cents);
+    if (cents > highest) highest = cents;
+  }
+  return highest;
 }
 
 export async function verifyPatreon(token: string): Promise<AuthResult> {
@@ -65,8 +93,7 @@ export async function verifyPatreon(token: string): Promise<AuthResult> {
       if (campaignId == null || String(campaignId) !== PATREON_CAMPAIGN_ID) continue;
       const attrs = (item.attributes ?? {}) as Rec;
       if (attrs.patron_status !== 'active_patron') continue;
-      const cents = Number(attrs.currently_entitled_amount_cents);
-      if (Number.isFinite(cents)) usd = Math.floor(cents / 100);
+      usd = monthlyUsd(item, included);
       break;
     }
   }
