@@ -15,12 +15,14 @@ All times are unix epoch milliseconds. All JSON keys are as written here. Unknow
 ### `GET /v1/info`
 
 ```json
-{"ev": 1, "name": "namida-party", "membership": true, "createPassword": false, "directory": true}
+{"ev": 1, "name": "namida-party", "membership": true, "createPassword": false, "directory": true,
+ "free": {"max": 10, "lifetime": 21600000}}
 ```
 
 `membership`: room creation needs a namida membership proof. `createPassword`: room creation needs the server password
 (self-host option). Both false = anyone can create. `directory`: this relay serves `GET /v1/rooms`; a client must treat
-a missing field or a 404 from that path as "no browsing here".
+a missing field or a 404 from that path as "no browsing here". `free`: a patreon login without a membership can open one
+free room, with these limits. Missing when the relay has no free rooms.
 
 ### `POST /v1/rooms` create a room
 
@@ -54,7 +56,7 @@ Response `200`:
 ```
 
 `code`: 8 chars of `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no I, O, 0, 1). Codes are case-insensitive on input, normalized
-to upper case. `token`: 32 random bytes, base64url. `tier` is `cutie|pookie|patootie|owner|selfhost`.
+to upper case. `token`: 32 random bytes, base64url. `tier` is `free|cutie|pookie|patootie|owner|selfhost`.
 
 Errors: HTTP `4xx` with `{"error": "<code>"}`:
 
@@ -62,14 +64,20 @@ Errors: HTTP `4xx` with `{"error": "<code>"}`:
 |---|---|---|
 | `bad_request` | 400 | malformed body / field limits |
 | `membership_required` | 401 | `auth` missing or of a kind that is not accepted |
-| `membership_invalid` | 403 | proof rejected, expired, or tier below cutie |
+| `membership_invalid` | 403 | proof rejected, expired, or tier below cutie while free rooms are off |
+| `email_unverified` | 403 | a free room needs a patreon account with a verified email |
+| `blocked` | 403 | the relay blocks this account |
 | `bad_password` | 403 | wrong create password (self-host) |
 | `rooms_limit` | 429 | identity already owns its max number of open rooms |
+| `free_rooms_full` | 429 | the relay has its max number of free rooms open |
 | `rate_limited` | 429 | too many create attempts from this ip (also on the other endpoints, see their own limits) |
 | `upstream` | 502 | patreon/supabase unreachable |
 
-Tier limits (worker): cutie 50 members / 2 rooms, pookie 100 / 3, patootie 200 / 4, owner 500 / 10. Self-host: from
-config, default 100 members, unlimited rooms.
+Tier limits (worker): free 10 members / 1 room, cutie 50 / 2, pookie 100 / 3, patootie 200 / 4, owner 500 / 10.
+Self-host: from config, default 100 members, unlimited rooms.
+
+Free rooms (worker) also close after 6h or 10k messages within an hour, are never public, and 25 can be open at once on
+the whole relay. All of it is relay config, clients read the current values from `/v1/info` and `welcome`.
 
 Create attempts are limited to 10 per ip per 10 minutes.
 
@@ -160,6 +168,8 @@ becomes public, unlisted or closed, which apply at once.
 Pending requests time out after 120s (`error timeout`). If the host is offline, `error host_offline`. A room holds at
 most 20 pending requests, and at most 3 from one ip; past either, the join gets fatal `error rate_limited`.
 
+`opts.canBePublic` is only sent when it is false: the relay keeps this room unlisted, whatever `public` asks for.
+
 `members` lists currently connected members only (including the receiver). `opts.password` is a bool (is one set).
 
 Fatal join errors: `not_found`, `version_mismatch` (carries `"pv": <room pv>`), `full`, `banned`, `bad_password`,
@@ -213,7 +223,7 @@ one `joinreq` for every pending join. A client drops the requests it knew when i
 | `{"t":"opts", ...}` | same shape as `welcome.opts` |
 | `{"t":"joinreq","r":"<req id>","name":"..","did":".."}` | host only, a pending join |
 | `{"t":"joinreqgone","r":"<req id>"}` | host only, pending join went away (socket closed / timed out) |
-| `{"t":"closed","r":".."}` | `r`: `host`, `idle`, `expired`, `shutdown` (a self-hosted relay stopped) |
+| `{"t":"closed","r":".."}` | `r`: `host`, `idle`, `expired`, `limit` (a free room sent too many messages, or the relay stopped allowing the room), `shutdown` (a self-hosted relay stopped) |
 
 ### Host loss
 
@@ -230,7 +240,7 @@ connected the room becomes hostless at once.
 
 - closed by host `close`.
 - `idle`: no connected members for 10 minutes.
-- `expired`: 24h after creation.
+- `expired`: 24h after creation, 6h for a free room.
 - `shutdown`: a self-hosted relay stopped, its rooms only lived in its memory.
 
 ### Data frames (binary)

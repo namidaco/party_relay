@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "observability": { "enabled": true },
+  // vars changed in the dashboard survive a deploy
+  "keep_vars": true,
 
   // Maintainer: bind the custom domain once the zone is on this account.
   // Either add it in the dashboard (Workers > Settings > Domains & Routes), or uncomment:
@@ -30,6 +32,9 @@
     // "LIST_RATE_MAX": "60",         // GET /v1/rooms per ip per minute, "0" disables
     // "LIST_CACHE_MS": "5000",       // GET /v1/rooms page cache, whole seconds, "0" disables
     // "CREATE_RATE_MAX": "10",       // POST /v1/rooms per ip per 10 minutes, "0" disables
+    // "FREE_ROOMS_MAX": "25",        // free rooms open at once, "0" turns them off
+    // "FREE_MEMBERS_MAX": "10", "FREE_LIFETIME_MS": "21600000", "FREE_MESSAGES_MAX": "10000",
+    // "BLOCKED_IDS": "",             // accounts that can't open rooms: "patreon:123, supabase:abc"
     // test/tuning knobs, all milliseconds:
     // "HOST_GRACE_MS": "60000", "PENDING_TIMEOUT_MS": "120000", "JOIN_TIMEOUT_MS": "10000",
     // "IDLE_TIMEOUT_MS": "600000", "ROOM_LIFETIME_MS": "86400000", "RATE_DROP_CLOSE": "200",

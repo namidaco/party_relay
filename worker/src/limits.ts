@@ -25,6 +25,14 @@ export const LIST_RATE_MAX = 60;
 export const LIST_RATE_WINDOW = 60_000;
 export const LIST_RATE_IPS = 4096;
 
+export const FREE_ROOMS_MAX = 25;
+export const FREE_MEMBERS_MAX = 10;
+export const FREE_LIFETIME_MS = 21_600_000;
+export const FREE_MESSAGES_MAX = 10_000;
+export const FREE_MESSAGES_WINDOW = 3_600_000;
+/** The `OwnerDO` instance counting every open free room. */
+export const FREE_ROOMS_OWNER = 'free';
+
 export const NAME_MAX = 32;
 export const DID_MAX = 64;
 export const PASSWORD_MAX = 64;
@@ -41,7 +49,7 @@ export const LIST_LIMIT_DEFAULT = 25;
 export const LIST_LIMIT_MAX = 50;
 export const LIST_CACHE_MS = 5000;
 
-export const TIER_LIMITS: Record<Exclude<Tier, 'selfhost'>, { max: number; rooms: number }> = {
+export const TIER_LIMITS: Record<Exclude<Tier, 'free' | 'selfhost'>, { max: number; rooms: number }> = {
   cutie: { max: 50, rooms: 2 },
   pookie: { max: 100, rooms: 3 },
   patootie: { max: 200, rooms: 4 },
@@ -83,10 +91,10 @@ export interface Timers {
   pending: number;
   grace: number;
   idle: number;
-  lifetime: number;
   dropClose: number;
   refresh: number;
   liveness: number;
+  freeMessages: number;
 }
 
 export function timers(env: RelayEnv): Timers {
@@ -95,11 +103,11 @@ export function timers(env: RelayEnv): Timers {
     pending: num(env.PENDING_TIMEOUT_MS, 120_000),
     grace: num(env.HOST_GRACE_MS, 60_000),
     idle: num(env.IDLE_TIMEOUT_MS, 600_000),
-    lifetime: num(env.ROOM_LIFETIME_MS, 86_400_000),
     dropClose: num(env.RATE_DROP_CLOSE, 200),
     refresh: num(env.DIRECTORY_REFRESH_MS, DIR_REFRESH_MS),
     // 0 disables the sweep
     liveness: num(env.LIVENESS_MS, 150_000) || Infinity,
+    freeMessages: num(env.FREE_MESSAGES_MAX, FREE_MESSAGES_MAX) || Infinity,
   };
 }
 
@@ -107,7 +115,36 @@ export function selfhostMax(env: RelayEnv): number {
   return Math.max(1, Math.floor(num(env.SELFHOST_MAX_MEMBERS, 100)));
 }
 
+/** This is the emergency switch, so an unreadable value means off. */
+export function freeRoomsMax(env: RelayEnv): number {
+  if (env.FREE_ROOMS_MAX == null) return FREE_ROOMS_MAX;
+  return num(env.FREE_ROOMS_MAX, 0);
+}
+
+export function freeRoomsOn(env: RelayEnv): boolean {
+  return membershipOn(env) && freeRoomsMax(env) > 0;
+}
+
+export function freeMembersMax(env: RelayEnv): number {
+  return Math.max(1, Math.floor(num(env.FREE_MEMBERS_MAX, FREE_MEMBERS_MAX)));
+}
+
+export function canBePublic(tier: Tier): boolean {
+  return tier !== 'free';
+}
+
+export function roomLifetime(env: RelayEnv, tier: Tier): number {
+  if (tier === 'free') return num(env.FREE_LIFETIME_MS, FREE_LIFETIME_MS);
+  return num(env.ROOM_LIFETIME_MS, 86_400_000);
+}
+
+export function isBlocked(env: RelayEnv, identity: string): boolean {
+  if (!env.BLOCKED_IDS) return false;
+  return env.BLOCKED_IDS.split(',').some((id) => id.trim() === identity);
+}
+
 export function tierLimits(env: RelayEnv, tier: Tier): { max: number; rooms: number } {
   if (tier === 'selfhost') return { max: selfhostMax(env), rooms: Infinity };
+  if (tier === 'free') return { max: freeMembersMax(env), rooms: 1 };
   return TIER_LIMITS[tier];
 }

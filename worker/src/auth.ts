@@ -3,7 +3,7 @@ import { sha256hex } from './util';
 
 const PATREON_URL =
   'https://www.patreon.com/api/oauth2/v2/identity?include=memberships.currently_entitled_tiers,memberships.campaign' +
-  '&fields[user]=full_name&fields[member]=currently_entitled_amount_cents,pledge_cadence,patron_status,last_charge_status' +
+  '&fields[user]=full_name,is_email_verified&fields[member]=currently_entitled_amount_cents,pledge_cadence,patron_status,last_charge_status' +
   '&fields[tier]=amount_cents';
 const PATREON_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
@@ -18,6 +18,7 @@ export type AuthError = 'membership_invalid' | 'upstream';
 export interface Identity {
   identity: string;
   tier: Tier;
+  isEmailUnverified?: boolean;
 }
 export type AuthResult = Identity | { error: AuthError };
 
@@ -99,8 +100,10 @@ export async function verifyPatreon(token: string): Promise<AuthResult> {
   }
 
   const tier = tierFromUsd(usd);
-  if (!tier) return { error: 'membership_invalid' };
-  return await cachePut('patreon', token, { identity, tier });
+  if (tier) return await cachePut('patreon', token, { identity, tier });
+  // not cached, so a new pledge counts for the next room
+  const isEmailUnverified = (data!.attributes as Rec | undefined)?.is_email_verified === false;
+  return { identity, tier: 'free', isEmailUnverified };
 }
 
 export async function verifySupabase(id: string, email: string, deviceId: string, os: string): Promise<AuthResult> {

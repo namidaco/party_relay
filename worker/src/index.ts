@@ -7,18 +7,24 @@ import {
   CREATE_RATE_WINDOW,
   DID_MAX,
   DIR_NAME,
+  FREE_ROOMS_OWNER,
   LIST_CACHE_MS,
   LIST_RATE_MAX,
   NAME_MAX,
   PASSWORD_MAX,
+  canBePublic,
   createPasswordOf,
   directoryOn,
   directoryTtl,
+  freeMembersMax,
+  freeRoomsMax,
+  freeRoomsOn,
+  isBlocked,
   listLimit,
   membershipOn,
   num,
+  roomLifetime,
   tierLimits,
-  timers,
 } from './limits';
 import { EV, type RelayEnv, type Tier } from './types';
 import { cleanText, clientIp, ctEq, json, jsonText, normalizeCode, roomCode, sha256hex } from './util';
@@ -57,12 +63,14 @@ async function route(req: Request, env: RelayEnv, ctx: ExecutionContext): Promis
 
   if (path === '/v1/info') {
     if (req.method !== 'GET') return json({ error: 'bad_request' }, 400);
+    const free = freeRoomsOn(env) ? { max: freeMembersMax(env), lifetime: roomLifetime(env, 'free') } : undefined;
     return json({
       ev: EV,
       name: 'namida-party',
       membership: membershipOn(env),
       createPassword: createPasswordOf(env) != null,
       directory: directoryOn(env),
+      free,
     });
   }
 
@@ -175,6 +183,10 @@ async function createRoom(req: Request, env: RelayEnv): Promise<Response> {
       if (token == null) return json({ error: 'membership_required' }, 401);
       const res = await verifyPatreon(token);
       if ('error' in res) return json({ error: res.error }, res.error === 'upstream' ? 502 : 403);
+      if (res.tier === 'free') {
+        if (!freeRoomsOn(env)) return json({ error: 'membership_invalid' }, 403);
+        if (res.isEmailUnverified) return json({ error: 'email_unverified' }, 403);
+      }
       tier = res.tier;
       identity = res.identity;
     } else if (kind === 'supabase') {
@@ -202,18 +214,25 @@ async function createRoom(req: Request, env: RelayEnv): Promise<Response> {
     identity = `ip:${ip}`;
   }
 
+  if (isBlocked(env, identity)) return json({ error: 'blocked' }, 403);
+
   const { max, rooms } = tierLimits(env, tier);
   const ownerId = Number.isFinite(rooms) ? identity : null;
-  const lifetime = timers(env).lifetime;
+  const lifetime = roomLifetime(env, tier);
   // stable per creator, a self-host relay has only the device to go by
   const hidIdentity = on ? identity : did;
-  const hid = directoryOn(env) ? await hidOf(env, hidIdentity) : '';
+  const hid = directoryOn(env) && canBePublic(tier) ? await hidOf(env, hidIdentity) : '';
 
   const owner = ownerId != null ? env.OWNER.get(env.OWNER.idFromName(ownerId)) : null;
+  const freeRooms = tier === 'free' ? env.OWNER.get(env.OWNER.idFromName(FREE_ROOMS_OWNER)) : null;
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = roomCode();
     if (owner) {
       if (!(await owner.claim(code, rooms, lifetime))) return json({ error: 'rooms_limit' }, 429);
+    }
+    if (freeRooms && !(await freeRooms.claim(code, freeRoomsMax(env), lifetime))) {
+      if (owner) await owner.release(code);
+      return json({ error: 'free_rooms_full' }, 429);
     }
     const res = await env.ROOM.get(env.ROOM.idFromName(code)).create({
       code,
@@ -231,6 +250,7 @@ async function createRoom(req: Request, env: RelayEnv): Promise<Response> {
     });
     if (res.ok) return json({ code, token: res.token, max, tier });
     if (owner) await owner.release(code);
+    if (freeRooms) await freeRooms.release(code);
   }
   return json({ error: 'upstream' }, 502);
 }

@@ -59,6 +59,11 @@ All optional, all strings (`wrangler.jsonc` `vars`, or `--var K:V` in dev).
 | `JOIN_TIMEOUT_MS` | `10000` | time to send the `join` frame after the upgrade |
 | `IDLE_TIMEOUT_MS` | `600000` | room close after the last member leaves |
 | `ROOM_LIFETIME_MS` | `86400000` | hard room expiry |
+| `FREE_ROOMS_MAX` | `25` | free rooms open at once on the whole relay. `0` turns them off and closes the open ones |
+| `FREE_MEMBERS_MAX` | `10` | member cap of a new free room |
+| `FREE_LIFETIME_MS` | `21600000` | hard expiry of a free room |
+| `FREE_MESSAGES_MAX` | `10000` | messages within an hour before a free room is closed, `0` disables |
+| `BLOCKED_IDS` | unset | accounts that can't open rooms and whose open rooms get closed, like `patreon:123, supabase:abc` |
 | `RATE_DROP_CLOSE` | `200` | dropped frames within a minute before the socket is closed |
 | `JOIN_RATE_MAX` | `20` | join attempts per ip per minute per room, `0` disables |
 | `CREATE_RATE_MAX` | `10` | create attempts per ip per 10 minutes, `0` disables |
@@ -68,6 +73,15 @@ All optional, all strings (`wrangler.jsonc` `vars`, or `--var K:V` in dev).
 | `LIST_RATE_MAX` | `60` | `GET /v1/rooms` per ip per minute, `0` disables. Only cache misses count |
 | `LIST_CACHE_MS` | `5000` | how long a `GET /v1/rooms` page is served from the edge cache, rounded up to whole seconds, `0` disables |
 | `LIVENESS_MS` | `150000` | a member that sends nothing for this long is dropped as `lost`, `0` disables |
+
+### Limiting free rooms quickly
+
+A patreon login without a membership can open one free room. To limit or stop it, change the `FREE_*` vars in the dashboard
+(the worker → Settings → Variables and Secrets) and press Deploy. New rooms follow the new values instantly, open rooms
+within a few minutes. `keep_vars` in `wrangler.jsonc` keeps the dashboard values on the next `wrangler deploy`.
+
+A free room closed for too many messages logs the account id of its creator (the worker → Logs), which can be added to
+`BLOCKED_IDS`.
 
 ## Deploy your own
 
@@ -94,7 +108,7 @@ The free plan covers a small relay, the design keeps it there:
 
 - **Durable Object requests**: a websocket message is a request, but hibernatable sockets bill at **20 incoming
   messages per request**, so a 5 member party at 4 frames/s costs roughly one request per second. Free plan:
-  1M requests/month.
+  100k requests/day.
 - **Duration**: hibernation means an idle room (no frames) is evicted from memory and bills nothing. Rooms keep
   exactly one alarm armed (the nearest of join / pending / host grace / idle / expiry / member silence). A room
   with nobody connected wakes at most once. A room with members wakes every couple of minutes to drop the ones
@@ -112,5 +126,6 @@ The free plan covers a small relay, the design keeps it there:
   directory has no alarm either: stale entries are pruned when somebody lists. `GET /v1/rooms` pages are served
   from the edge cache for 5 seconds, so repeated listings do not reach the directory.
 
-Rough figures: a room with a host and 4 guests, one hour of playback with chat, sits well under 100k DO requests.
-The practical ceiling on the free plan is the 1M requests and 1000 concurrent DO limit, not storage.
+Rough figures: a room with a host and 4 guests, one hour of playback with chat, is around 100 DO requests. The practical
+ceiling on the free plan is the 100k requests/day, not storage. Past it every room fails until 00:00 UTC, which is why
+free rooms have a total cap and a message limit.

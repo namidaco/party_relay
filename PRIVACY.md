@@ -9,7 +9,8 @@ which is what runs on `party.namida.app`.
 - **No audio ever leaves your device.** Not local files, not streams. Every device plays its own copy.
 - **The relay never reads what you send.** Queue, playback, and chat travel as opaque bytes it forwards without parsing.
 - **Nothing is stored after a room ends.** No room lives longer than 24 hours.
-- **No analytics, no tracking, no third parties.** The relay logs nothing about you.
+- **No analytics, no tracking, no third parties.** The relay logs nothing about you, with one exception: a free room
+  closed for sending far too many messages logs its code and the account id of its creator.
 
 ## What the relay holds while a room is open
 
@@ -51,16 +52,16 @@ minutes after its last refresh.
 
 ## Membership checks
 
-Creating a room on `party.namida.app` requires a namida membership, so the relay verifies the proof your app already
-holds:
+Creating a room on `party.namida.app` requires a namida membership, or a Patreon login for a free room, so the relay
+verifies the proof your app already holds:
 
-- **Patreon**: your access token is passed through to Patreon's own API to read your pledge tier. The token is never
-  stored and never logged.
+- **Patreon**: your access token is passed through to Patreon's own API to read your account id, your pledge tier and
+  whether your email is verified. The token is never stored and never logged.
 - **Coupons**: your coupon id and email are passed to the existing namida subscription function, the same call the app
   makes on its own.
 
-Only the result is cached, for 10 minutes, under a hash of the proof. It is used to check your tier and to count how
-many rooms you have open.
+Only a valid membership is cached, for 10 minutes, under a hash of the proof. The result is used to check your tier and
+to count how many rooms you have open.
 
 ## Local network parties
 

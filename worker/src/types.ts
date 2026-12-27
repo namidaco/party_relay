@@ -16,6 +16,11 @@ export interface RelayEnv {
   JOIN_TIMEOUT_MS?: string;
   IDLE_TIMEOUT_MS?: string;
   ROOM_LIFETIME_MS?: string;
+  FREE_ROOMS_MAX?: string;
+  FREE_MEMBERS_MAX?: string;
+  FREE_LIFETIME_MS?: string;
+  FREE_MESSAGES_MAX?: string;
+  BLOCKED_IDS?: string;
   RATE_DROP_CLOSE?: string;
   JOIN_RATE_MAX?: string;
   CREATE_RATE_MAX?: string;
@@ -27,7 +32,7 @@ export interface RelayEnv {
   LIVENESS_MS?: string;
 }
 
-export type Tier = 'cutie' | 'pookie' | 'patootie' | 'owner' | 'selfhost';
+export type Tier = 'free' | 'cutie' | 'pookie' | 'patootie' | 'owner' | 'selfhost';
 
 export interface Ban {
   id: string;

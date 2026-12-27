@@ -7,7 +7,7 @@ import {
 } from 'cloudflare:test';
 import type { DirectoryDO } from '../src/directory';
 import worker from '../src/index';
-import { JOIN_RATE_IPS, JOIN_RATE_WINDOW, LIST_RATE_IPS, LIST_RATE_WINDOW } from '../src/limits';
+import { FREE_ROOMS_OWNER, JOIN_RATE_IPS, JOIN_RATE_WINDOW, LIST_RATE_IPS, LIST_RATE_WINDOW } from '../src/limits';
 import type { RelayEnv } from '../src/types';
 import { IpLimiter } from '../src/util';
 
@@ -47,6 +47,20 @@ export async function evictRoom(code: string): Promise<void> {
     instance.alarmAt = undefined;
     instance.tmCache = null;
   });
+}
+
+/** The slot of a free room is released after its sockets close. */
+export async function waitFreeSlotReleased(code: string, timeoutMs = 3000): Promise<void> {
+  const ns = ENV.OWNER as unknown as DurableObjectNamespace;
+  const start = Date.now();
+  for (let taken = true; taken; ) {
+    if (Date.now() - start > timeoutMs) throw new Error('timeout waiting for the free slot');
+    await inDO(ns.get(ns.idFromName(FREE_ROOMS_OWNER)), async (_, state) => {
+      const rooms = (await state.storage.get<Record<string, number>>('rooms')) ?? {};
+      taken = code in rooms;
+    });
+    if (taken) await wait(5);
+  }
 }
 
 /** The shared directory, as the worker and the rooms call it. */

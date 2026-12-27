@@ -5,6 +5,8 @@ import {
   BURST_GUEST,
   BURST_HOST,
   DIR_NAME,
+  FREE_MESSAGES_WINDOW,
+  FREE_ROOMS_OWNER,
   JOIN_RATE_IPS,
   JOIN_RATE_MAX,
   JOIN_RATE_WINDOW,
@@ -19,8 +21,12 @@ import {
   REFILL_HOST,
   SUMMARY_NAME_MAX,
   SUMMARY_TEXT_MAX,
+  canBePublic,
   directoryOn,
+  freeRoomsOn,
+  isBlocked,
   num,
+  roomLifetime,
   timers,
   type Timers,
 } from './limits';
@@ -65,6 +71,8 @@ export class RoomDO extends DurableObject<RelayEnv> {
   private alarmAt: number | null | undefined = undefined;
   private armPaused = false;
   private tmCache: Timers | null = null;
+  private freeMessages = 0;
+  private freeWindowAt = 0;
 
   private get tm(): Timers {
     return (this.tmCache ??= timers(this.env));
@@ -87,7 +95,7 @@ export class RoomDO extends DurableObject<RelayEnv> {
       approval: init.approval,
       pwHash: init.password != null ? await sha256hex(init.password) : null,
       locked: false,
-      pub: init.pub,
+      pub: init.pub && canBePublic(init.tier),
       summary: null,
       dirAt: null,
       dirStale: false,
@@ -148,7 +156,8 @@ export class RoomDO extends DurableObject<RelayEnv> {
     this.alarmAt = null;
     if (!st) return;
     const now = Date.now();
-    if (now >= st.createdAt + this.tm.lifetime) return await this.closeRoom('expired');
+    if (now >= st.createdAt + roomLifetime(this.env, st.tier)) return await this.closeRoom('expired');
+    if (this.isRevoked(st)) return await this.closeRoom('limit');
     if (st.idleSince != null && now >= st.idleSince + this.tm.idle) return await this.closeRoom('idle');
 
     this.armPaused = true;
@@ -183,6 +192,10 @@ export class RoomDO extends DurableObject<RelayEnv> {
     const joined = att.n != null;
     const isHost = joined && att.n === st.hostN;
     const now = Date.now();
+    if (st.tier === 'free' && this.overFreeMessages(now)) {
+      console.warn(`free room ${st.code} of ${st.ownerId} closed for too many messages`);
+      return await this.closeRoom('limit');
+    }
     // kept coarsely in the attachment, memory does not survive a hibernation
     if (joined && now - (att.ls ?? 0) >= this.tm.liveness / 5) {
       att.ls = now;
@@ -514,7 +527,7 @@ export class RoomDO extends DurableObject<RelayEnv> {
       (m.approval === true && !st.approval) || (m.locked === true && !st.locked) || (pwHash != null && pwHash !== st.pwHash);
     if ('approval' in m) st.approval = m.approval as boolean;
     if ('locked' in m) st.locked = m.locked as boolean;
-    if ('public' in m) st.pub = m.public as boolean;
+    if ('public' in m) st.pub = m.public === true && canBePublic(st.tier);
     if (pwHash !== undefined) st.pwHash = pwHash;
     if (tightens) await this.revokeAbsent();
     this.syncDir(st, false);
@@ -651,7 +664,7 @@ export class RoomDO extends DurableObject<RelayEnv> {
     return st.hostN != null && !idx.has(st.hostN) ? idx.size + 1 : idx.size;
   }
 
-  private async closeRoom(reason: 'host' | 'idle' | 'expired'): Promise<void> {
+  private async closeRoom(reason: 'host' | 'idle' | 'expired' | 'limit'): Promise<void> {
     const st = this.st ?? (await this.load());
     const frame = JSON.stringify({ t: 'closed', r: reason });
     for (const ws of this.ctx.getWebSockets()) {
@@ -675,12 +688,15 @@ export class RoomDO extends DurableObject<RelayEnv> {
     await this.ctx.storage.deleteAlarm();
     // nothing is left to overwrite, so the room may wait on other objects from here on
     if (st && st.dirAt != null) await this.toDir((dir) => dir.remove(st.code));
-    if (st?.ownerId) {
-      try {
-        await this.env.OWNER.get(this.env.OWNER.idFromName(st.ownerId)).release(st.code);
-      } catch {
-        /* the owner entry expires on its own */
-      }
+    if (st?.ownerId) await this.releaseOwner(st.ownerId, st.code);
+    if (st?.tier === 'free') await this.releaseOwner(FREE_ROOMS_OWNER, st.code);
+  }
+
+  private async releaseOwner(owner: string, code: string): Promise<void> {
+    try {
+      await this.env.OWNER.get(this.env.OWNER.idFromName(owner)).release(code);
+    } catch {
+      /* the owner entry expires on its own */
     }
   }
 
@@ -778,6 +794,21 @@ export class RoomDO extends DurableObject<RelayEnv> {
       this.send(ws, { t: 'error', code: 'rate_limited' });
     }
     return TAKE_DROP;
+  }
+
+  /** In memory only, a room busy enough to reach the limit never hibernates. */
+  private overFreeMessages(now: number): boolean {
+    if (now - this.freeWindowAt >= FREE_MESSAGES_WINDOW) {
+      this.freeWindowAt = now;
+      this.freeMessages = 0;
+    }
+    return ++this.freeMessages > this.tm.freeMessages;
+  }
+
+  /** The relay config stopped allowing this room after it was opened. */
+  private isRevoked(st: RoomState): boolean {
+    if (st.tier === 'free' && !freeRoomsOn(this.env)) return true;
+    return st.ownerId != null && isBlocked(this.env, st.ownerId);
   }
 
   private joinRate(ip: string): boolean {
@@ -893,7 +924,7 @@ export class RoomDO extends DurableObject<RelayEnv> {
     if (this.armPaused) return;
     const st = this.st;
     if (!st) return;
-    let next = st.createdAt + this.tm.lifetime;
+    let next = st.createdAt + roomLifetime(this.env, st.tier);
     if (st.idleSince != null) next = Math.min(next, st.idleSince + this.tm.idle);
     if (st.hostGraceUntil != null) next = Math.min(next, st.hostGraceUntil);
     if (st.dirStale && st.dirAt != null) next = Math.min(next, st.dirAt + this.tm.refresh);
@@ -914,8 +945,14 @@ export class RoomDO extends DurableObject<RelayEnv> {
 
   // ------------------------------------------------------------------- send
 
-  private opts(st: RoomState): { approval: boolean; password: boolean; locked: boolean; public: boolean } {
-    return { approval: st.approval, password: st.pwHash != null, locked: st.locked, public: st.pub === true };
+  private opts(st: RoomState): object {
+    return {
+      approval: st.approval,
+      password: st.pwHash != null,
+      locked: st.locked,
+      public: st.pub === true,
+      canBePublic: canBePublic(st.tier) ? undefined : false,
+    };
   }
 
   private sendBans(ws: WebSocket, st: RoomState): void {
